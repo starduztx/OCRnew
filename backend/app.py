@@ -13,12 +13,21 @@ import cv2
 import requests
 import shutil
 
+<<<<<<< HEAD
 # 🔹 ตั้งค่า Tesseract path ให้หา binary จาก virtualenv หรือ PATH
 tesseract_path = shutil.which("tesseract")
 if tesseract_path:
     pytesseract.pytesseract.tesseract_cmd = tesseract_path
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+=======
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+if not GEMINI_API_KEY:
+    raise ValueError("No GEMINI_API_KEY set for Flask application")
+GEMINI_MODEL_NAME = "gemini-2.5-flash-preview-05-20"
+API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_NAME}:generateContent?key={GEMINI_API_KEY}"
+>>>>>>> friend/main
 GEMINI_MODEL_NAME = "gemini-2.5-flash-preview-05-20"
 API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_NAME}:generateContent?key={GEMINI_API_KEY}"
 
@@ -244,4 +253,8 @@ def serve_frontend():
 
 # --- Main ---
 if __name__ == '__main__':
+<<<<<<< HEAD
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+=======
+    app.run(debug=True, use_reloader=False)
+>>>>>>> friend/main
