@@ -17,9 +17,6 @@ import shutil
 tesseract_path = shutil.which("tesseract")
 if tesseract_path:
     pytesseract.pytesseract.tesseract_cmd = tesseract_path
-else:
-    # fallback path สำหรับ Render virtualenv
-    pytesseract.pytesseract.tesseract_cmd = "/app/.venv/bin/tesseract"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL_NAME = "gemini-2.5-flash-preview-05-20"
