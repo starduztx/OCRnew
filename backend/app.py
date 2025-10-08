@@ -14,7 +14,7 @@ import requests
 
 pytesseract.pytesseract.tesseract_cmd = r'/usr/bin/tesseract'
 
-GEMINI_API_KEY = "AIzaSyB4niyedJwvvofav1ZaUHIwLrbclc3bPPA" 
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL_NAME = "gemini-2.5-flash-preview-05-20"
 API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_NAME}:generateContent?key={GEMINI_API_KEY}"
 
@@ -299,4 +299,4 @@ def serve_frontend():
     return send_from_directory(app.static_folder, 'index.html')
 
 if __name__ == '__main__':
-    app.run(debug=True, use_reloader=False)
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
