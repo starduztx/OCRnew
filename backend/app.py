@@ -11,8 +11,15 @@ from flask_cors import CORS
 import numpy as np 
 import cv2
 import requests
+import shutil
 
-pytesseract.pytesseract.tesseract_cmd = r'/usr/bin/tesseract'
+# 🔹 ตั้งค่า Tesseract path ให้หา binary จาก virtualenv หรือ PATH
+tesseract_path = shutil.which("tesseract")
+if tesseract_path:
+    pytesseract.pytesseract.tesseract_cmd = tesseract_path
+else:
+    # fallback path สำหรับ Render virtualenv
+    pytesseract.pytesseract.tesseract_cmd = "/app/.venv/bin/tesseract"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL_NAME = "gemini-2.5-flash-preview-05-20"
@@ -35,8 +42,8 @@ def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
+# --- OCR Function ---
 def run_ocr(image_path, lang):
-    
     if lang == 'eng':
         custom_config = r'--oem 1 --psm 3 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!@#$%^&*()-_+=/'
     elif lang == 'tha':
@@ -53,19 +60,15 @@ def run_ocr(image_path, lang):
     except Exception as e:
         return f"General OCR Error: {e}"
 
+# --- AI Analysis Function ---
 def analyze_ocr_text(ocr_text):
     system_prompt = (
-        "You are an expert document analysis system. Your task is to process the provided OCR text from a cropped document "
-        "and structure the key information into a clean JSON format. "
-        "The output language for both 'sectionTitle' and 'content' MUST match the primary language of the OCR text (Thai or English). Do NOT translate the content; simply extract it. 'sectionTitle' must be descriptive in the same language as the content."
+        "You are an expert document analysis system. Extract key info from OCR text into JSON. "
+        "Do not translate content. 'sectionTitle' matches content language."
     )
 
     user_query = (
-        "Analyze the following OCR text from a document. Extract and categorize the key information "
-        "(e.g., recipient, invoice date, total amount, checklist items, key questions, etc.) "
-        "The document is likely a receipt, invoice, or checklist. If no key information is found, return an empty array for sections. "
-        "Only respond with the raw JSON object, do not include any explanatory text or markdown formatting (e.g., ```json)."
-        f"OCR Text:\n\n---\n\n{ocr_text}"
+        "Analyze this OCR text and extract key info as JSON.\n\n---\n\n" + ocr_text
     )
 
     response_schema = {
@@ -73,12 +76,11 @@ def analyze_ocr_text(ocr_text):
         "properties": {
             "sections": {
                 "type": "ARRAY",
-                "description": "An array of categorized information sections.",
                 "items": {
                     "type": "OBJECT",
                     "properties": {
-                        "sectionTitle": {"type": "STRING", "description": "The title of the information section. The language should match the content's primary language (Thai or English)."},
-                        "content": {"type": "STRING", "description": "The extracted key details and facts related to the sectionTitle, summarized concisely, matching the content's original language (Thai or English)."}
+                        "sectionTitle": {"type": "STRING"},
+                        "content": {"type": "STRING"}
                     },
                     "required": ["sectionTitle", "content"]
                 }
@@ -103,7 +105,6 @@ def analyze_ocr_text(ocr_text):
         try:
             response = requests.post(API_URL, headers={'Content-Type': 'application/json'}, json=payload)
             response.raise_for_status()
-
             result = response.json()
             json_string = result.get('candidates', [{}])[0].get('content', {}).get('parts', [{}])[0].get('text', '{}')
 
@@ -121,48 +122,32 @@ def analyze_ocr_text(ocr_text):
                 delay *= 2
                 continue
             else:
-                return {
-                    "error": f"HTTP Error: {e.response.status_code}",
-                    "message": f"AI API call failed. Status: {e.response.status_code}. Response: {e.response.text}"
-                }
+                return {"error": f"HTTP Error: {e.response.status_code}", "message": e.response.text}
         except Exception as e:
             if attempt < max_retries - 1:
                 time.sleep(delay)
                 delay *= 2
                 continue
             else:
-                return {
-                    "error": "AI Processing Failed",
-                    "message": f"An unexpected error occurred during AI analysis: {e}"
-                }
-    
-    return {
-        "error": "AI Processing Failed",
-        "message": "AI analysis failed after multiple retries due to network or server issues."
-    }
+                return {"error": "AI Processing Failed", "message": str(e)}
 
+    return {"error": "AI Processing Failed", "message": "Multiple retries failed."}
+
+# --- Image Preprocess ---
 def preprocess_and_crop(image_path):
-    
-    try:
-        n = np.fromfile(image_path, np.uint8)
-        img_cv = cv2.imdecode(n, cv2.IMREAD_COLOR) 
-    except Exception as e:
-        raise ValueError(f"Error reading image file with numpy/imdecode: {e}. Check if the path is accessible and valid.")
-
+    n = np.fromfile(image_path, np.uint8)
+    img_cv = cv2.imdecode(n, cv2.IMREAD_COLOR)
     if img_cv is None:
-        raise ValueError("Could not decode image data. Check if the file is corrupted or not a valid image format.")
+        raise ValueError("Cannot decode image.")
 
     original_h, original_w, _ = img_cv.shape
-
     gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
     blurred = cv2.medianBlur(gray, 5)
     thresh = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 11, 2)
 
     contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    
     largest_contour = None
     max_area = 0
-
     min_area_threshold = original_h * original_w * 0.10
 
     for c in contours:
@@ -170,124 +155,86 @@ def preprocess_and_crop(image_path):
         if area > max_area and area > min_area_threshold:
             max_area = area
             largest_contour = c
-    
-    cropped_img_cv_for_visual = img_cv
-    
+
+    cropped_img_cv = img_cv
     if largest_contour is not None:
         x, y, w, h = cv2.boundingRect(largest_contour)
-        
         padding = 20
         x = max(0, x - padding)
         y = max(0, y - padding)
-        
         x_end = min(original_w, x + w + 2 * padding)
         y_end = min(original_h, y + h + 2 * padding)
-        
-        cropped_img_cv_for_visual = img_cv[y:y_end, x:x_end]
-        
-    
-    if cropped_img_cv_for_visual.size == 0:
-        cropped_img_cv_for_visual = img_cv
-        
-    gray_for_ocr = cv2.cvtColor(cropped_img_cv_for_visual, cv2.COLOR_BGR2GRAY)
-    blurred_for_ocr = cv2.medianBlur(gray_for_ocr, 3) 
-    
-    processed_for_ocr_cv = cv2.adaptiveThreshold(
-        blurred_for_ocr, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 5
-    )
+        cropped_img_cv = img_cv[y:y_end, x:x_end]
 
-    return cropped_img_cv_for_visual, processed_for_ocr_cv
+    gray_for_ocr = cv2.cvtColor(cropped_img_cv, cv2.COLOR_BGR2GRAY)
+    blurred_for_ocr = cv2.medianBlur(gray_for_ocr, 3)
+    processed_for_ocr_cv = cv2.adaptiveThreshold(blurred_for_ocr, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 5)
 
+    return cropped_img_cv, processed_for_ocr_cv
+
+# --- Analysis Pipeline ---
 def run_analysis_pipeline(ocr_text):
-    
     if "Tesseract Error" in ocr_text:
-        return {
-            'final_status': 'ocr_failed', 
-            'message': f"AI Processing Error: {ocr_text}. Tesseract may not be installed or the Path is incorrect.",
-            'ai_sections': []
-        }
-    elif isinstance(ocr_text, str) and not ocr_text.strip():
-        return {
-            'final_status': 'ocr_empty', 
-            'message': "OCR found no text (blank or unrecognizable). AI analysis skipped.", 
-            'ai_sections': []
-        }
+        return {'final_status': 'ocr_failed', 'message': ocr_text, 'ai_sections': []}
+    elif not ocr_text.strip():
+        return {'final_status': 'ocr_empty', 'message': 'OCR found no text', 'ai_sections': []}
     else:
-        ai_sections_result = analyze_ocr_text(ocr_text)
-        
-        if isinstance(ai_sections_result, dict) and "error" in ai_sections_result:
-            return {
-                'final_status': 'ai_failed', 
-                'message': f"AI Processing Error: {ai_sections_result['message']}",
-                'ai_sections': []
-            }
-        else:
-            return {
-                'final_status': 'success', 
-                'message': 'Processing complete.', 
-                'ai_sections': ai_sections_result
-            }
+        sections = analyze_ocr_text(ocr_text)
+        if isinstance(sections, dict) and "error" in sections:
+            return {'final_status': 'ai_failed', 'message': sections['message'], 'ai_sections': []}
+        return {'final_status': 'success', 'message': 'Processing complete', 'ai_sections': sections}
 
+# --- Flask Routes ---
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
     if 'file' not in request.files:
         return jsonify({'status': 'error', 'message': 'No file part'}), 400
-    
     file = request.files['file']
-    
     if file.filename == '':
         return jsonify({'status': 'error', 'message': 'No selected file'}), 400
-    
     if file and allowed_file(file.filename):
         try:
-            _, file_extension = os.path.splitext(file.filename)
-            safe_ascii_filename = str(uuid.uuid4()) + file_extension.lower()
-            
-            original_path = os.path.join(app.config['UPLOAD_FOLDER'], safe_ascii_filename)
+            _, ext = os.path.splitext(file.filename)
+            safe_name = str(uuid.uuid4()) + ext.lower()
+            original_path = os.path.join(app.config['UPLOAD_FOLDER'], safe_name)
             file.save(original_path)
-            
-            cropped_img_cv_for_visual, processed_for_ocr_cv = preprocess_and_crop(original_path)
-            
-            cropped_img_pil_visual = Image.fromarray(cv2.cvtColor(cropped_img_cv_for_visual, cv2.COLOR_BGR2RGB))
-            cropped_img_pil_ocr = Image.fromarray(processed_for_ocr_cv)
-            
-            cropped_filename = "cropped_" + safe_ascii_filename
+
+            cropped_cv, processed_cv = preprocess_and_crop(original_path)
+            cropped_visual = Image.fromarray(cv2.cvtColor(cropped_cv, cv2.COLOR_BGR2RGB))
+            cropped_ocr = Image.fromarray(processed_cv)
+
+            cropped_filename = "cropped_" + safe_name
             cropped_path = os.path.join(app.config['RESULTS_FOLDER'], cropped_filename)
-            cropped_img_pil_visual.save(cropped_path)
-            
-            ocr_temp_path = os.path.join(app.config['RESULTS_FOLDER'], "ocr_temp_" + safe_ascii_filename)
-            cropped_img_pil_ocr.save(ocr_temp_path)
-            
+            cropped_visual.save(cropped_path)
+
+            ocr_temp_path = os.path.join(app.config['RESULTS_FOLDER'], "ocr_temp_" + safe_name)
+            cropped_ocr.save(ocr_temp_path)
+
             ocr_lang = 'tha+eng'
-            filename_lower = file.filename.lower()
-            
-            if 'eng' in filename_lower:
+            fname_lower = file.filename.lower()
+            if 'eng' in fname_lower:
                 ocr_lang = 'eng'
-            elif 'ไทย' in filename_lower or 'tha' in filename_lower:
+            elif 'ไทย' in fname_lower or 'tha' in fname_lower:
                 ocr_lang = 'tha'
 
             ocr_text = run_ocr(ocr_temp_path, lang=ocr_lang)
-            
+
             os.remove(ocr_temp_path)
             os.remove(original_path)
-            
-            analysis_results = run_analysis_pipeline(ocr_text)
+
+            results = run_analysis_pipeline(ocr_text)
 
             return jsonify({
-                'status': analysis_results['final_status'],
-                'message': analysis_results['message'],
+                'status': results['final_status'],
+                'message': results['message'],
                 'ocr_text': ocr_text,
                 'cropped_image': f'api/results/{cropped_filename}',
-                'sections': analysis_results['ai_sections'] 
+                'sections': results['ai_sections']
             }), 200
 
-        except ValueError as e:
-            print(f"File Read/Decode Error: {e}")
-            return jsonify({'status': 'error', 'message': f'File Error: {e}'}), 500
         except Exception as e:
-            print(f"General Internal Server Error: {e}")
-            return jsonify({'status': 'error', 'message': f'Internal Server Error: {e}'}), 500
-    
+            return jsonify({'status': 'error', 'message': str(e)}), 500
+
     return jsonify({'status': 'error', 'message': 'Invalid file type'}), 400
 
 @app.route('/api/results/<filename>')
@@ -298,5 +245,6 @@ def serve_processed_file(filename):
 def serve_frontend():
     return send_from_directory(app.static_folder, 'index.html')
 
+# --- Main ---
 if __name__ == '__main__':
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
