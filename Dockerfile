@@ -1,5 +1,5 @@
 # ใช้ Python 3.11 เป็น base image
-FROM python:3.11-slim
+FROM python:3.10-slim
 
 # กำหนด Working Directory ภายใน container
 WORKDIR /app
